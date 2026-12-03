@@ -1,9 +1,9 @@
 'use strict';
 
-// Polls Antigravity CLI (`agy -p "/quota"`) in the background for Gemini's weekly usage limit,
+// Polls Antigravity CLI (`agy usage --json`) in the background for Gemini's weekly usage limit,
 // keeping the last reading cached on disk so restarts aren't blank.
 //
-// `agy` refreshes quota through its own signed-in backend and prints tab-separated rows without
+// `agy` refreshes quota through its own signed-in backend and returns structured buckets without
 // creating a conversation; this module never reads OAuth tokens or calls private endpoints.
 
 const fs = require('node:fs');
@@ -64,7 +64,7 @@ function findAgyBinary({
 
 // Parse a cached ~/.ttokttok-pet/gemini-usage.json payload back into a reading for usageView().
 function parseGeminiCache(j) {
-  if (j?.version !== 1 || !Number.isFinite(j.at) || !j.weekly || typeof j.weekly !== 'object') return null;
+  if (j?.version !== 2 || !Number.isFinite(j.at) || !j.weekly || typeof j.weekly !== 'object') return null;
   if (!Number.isFinite(j.weekly.percent)) return null;
   const percent = Math.min(100, Math.max(0, j.weekly.percent));
   const resetsAt = Number.isFinite(j.weekly.resetsAt) ? j.weekly.resetsAt : null;
@@ -78,7 +78,7 @@ function parseGeminiCache(j) {
 function serializeGeminiCache(reading) {
   if (!reading?.weekly || !Number.isFinite(reading.at) || !Number.isFinite(reading.weekly.percent)) return null;
   return {
-    version: 1,
+    version: 2,
     at: reading.at,
     weekly: {
       percent: reading.weekly.percent,
@@ -91,7 +91,7 @@ function runAgyQuota(binary, { timeoutMs = FETCH_TIMEOUT_MS, onChild = () => {} 
   return new Promise((resolve, reject) => {
     const child = execFile(
       binary,
-      ['-p', '/quota'],
+      ['usage', '--json'],
       {
         timeout: timeoutMs,
         maxBuffer: MAX_OUTPUT_BYTES,
@@ -105,7 +105,7 @@ function runAgyQuota(binary, { timeoutMs = FETCH_TIMEOUT_MS, onChild = () => {} 
         onChild(null);
         if (err) {
           const detail = [stderr && String(stderr).trim(), err.message].filter(Boolean).join(': ');
-          reject(new Error(detail || 'agy /quota failed'));
+          reject(new Error(detail || 'agy usage --json failed'));
           return;
         }
         resolve(String(stdout || ''));
@@ -235,7 +235,7 @@ class GeminiUsage extends EventEmitter {
         this.emit('error', new Error('agy is not signed in'));
         return;
       }
-      this.emit('error', new Error('agy /quota returned no Gemini weekly limit'));
+      this.emit('error', new Error('agy usage --json returned no Gemini weekly limit'));
     } catch (err) {
       if (!this.running) return;
       const message = err instanceof Error ? err.message : String(err);

@@ -989,11 +989,7 @@ function startPaseoUsage() {
     cacheFile: path.join(os.homedir(), '.ttokttok-pet', 'paseo-usage.json'),
     powerMonitor,
   });
-  paseoUsage.on('change', (reading) => {
-    setUsage({ paseo: reading });
-    if (reading?.gemini) stopGeminiUsage({ clear: false });
-    else startGeminiUsage();
-  });
+  paseoUsage.on('change', (reading) => setUsage({ paseo: reading }));
   paseoUsage.on('error', (err) => log('paseo usage:', err?.message || err));
   paseoUsage.start();
 }
@@ -1005,7 +1001,7 @@ function stopPaseoUsage({ clear = true } = {}) {
 }
 
 function startGeminiUsage() {
-  if (geminiUsage || DEMO || !settings.get('showGeminiUsage') || !settings.get('showUsage') || !agyInstalled() || usage.paseo?.gemini) return;
+  if (geminiUsage || DEMO || !settings.get('showGeminiUsage') || !settings.get('showUsage') || !agyInstalled()) return;
   geminiUsage = new GeminiUsage({
     cacheFile: path.join(os.homedir(), '.ttokttok-pet', 'gemini-usage.json'),
     powerMonitor,
@@ -1174,7 +1170,7 @@ function currentUsage() {
       codex: codexAccounts?.count ? null : (paseo?.codex || usage.codex),
     }),
     ...(codexAccounts?.meter() || []),
-    ...usageView({ gemini: settings.get('showGeminiUsage') ? (paseo?.gemini || usage.gemini) : null }),
+    ...usageView({ gemini: settings.get('showGeminiUsage') ? usage.gemini : null }),
   ];
 }
 
@@ -2169,7 +2165,7 @@ function sourcesMenu() {
       },
     });
   }
-  if ((agyInstalled() || paseoUsageAvailable()) && !DEMO) {
+  if (agyInstalled() && !DEMO) {
     items.push({
       label: 'Show Gemini usage',
       type: 'checkbox',

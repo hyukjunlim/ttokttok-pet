@@ -108,27 +108,32 @@ test('reset times read as the time left', () => {
   assert.equal(formatDuration(10_000), '1m');
 });
 
-test("Antigravity's /quota output gives Gemini's used percentages and ignores Claude/GPT rows", () => {
+test("Antigravity usage JSON gives Gemini's used percentages and ignores Claude/GPT buckets", () => {
   const weekReset = '2026-09-28T04:00:00.000Z';
   const fiveHourReset = '2026-09-25T07:00:00.000Z';
-  const stdout = [
-    `Gemini Models\tWeekly Limit Remaining\t68%\t${weekReset}`,
-    `Gemini Models\tFive Hour Limit Remaining\t85%\t${fiveHourReset}`,
-    'Claude and GPT models\tWeekly Limit Remaining\t20%\t2026-09-30T04:00:00.000Z',
-    'Claude and GPT models\tFive Hour Limit Remaining\t50%\t2026-09-25T08:00:00.000Z',
-  ].join('\r\n');
+  const quota = (groups) => JSON.stringify({
+    status: 'SUCCESS',
+    response: 'Gemini Models\tWeekly Limit Remaining\t99%',
+    command: { name: 'usage', data: { groups } },
+  });
+  const thirdParty = { buckets: [{ id: '3p-weekly', remaining_fraction: 0.2, reset_time: weekReset }] };
+  const stdout = quota([
+    { buckets: [
+      { id: 'gemini-weekly', remaining_fraction: 0.6825, reset_time: weekReset },
+      { id: 'gemini-5h', remaining_fraction: 0.85, reset_time: fiveHourReset },
+    ] },
+    thirdParty,
+  ]);
   assert.deepEqual(parseAgyQuota(stdout, T0), {
-    weekly: { percent: 32, resetsAt: Date.parse(weekReset), windowMs: WEEK },
+    weekly: { percent: 31.75, resetsAt: Date.parse(weekReset), windowMs: WEEK },
     fiveHour: { percent: 15, resetsAt: Date.parse(fiveHourReset), windowMs: 5 * HOUR },
     at: T0,
   });
-  // Explicit "Used" wording stays as-is, missing reset is null, out-of-range percentages clamp.
   assert.deepEqual(
-    parseAgyQuota('Gemini Models\tWeekly Limit Used\t110%\t\n', T0),
+    parseAgyQuota(quota([{ buckets: [{ id: 'gemini-weekly', remaining_fraction: -0.1 }] }]), T0),
     { weekly: { percent: 100, resetsAt: null, windowMs: WEEK }, fiveHour: null, at: T0 },
   );
-  // Only Claude/GPT rows or garbage -> null.
-  assert.equal(parseAgyQuota('Claude and GPT models\tWeekly Limit Remaining\t40%\t2026-09-30T04:00:00Z', T0), null);
+  assert.equal(parseAgyQuota(quota([thirdParty]), T0), null);
   assert.equal(parseAgyQuota('not logged in', T0), null);
   assert.equal(parseAgyQuota(null, T0), null);
 });

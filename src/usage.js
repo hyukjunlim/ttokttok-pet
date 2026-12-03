@@ -9,8 +9,8 @@
 //   - Codex: each reply's token_count event in a rollout carries the account's rate limits,
 //     { primary, secondary: { used_percent, window_minutes, resets_at } }. Which of the two is the
 //     weekly window depends on the plan.
-//   - Gemini: Antigravity CLI (`agy -p "/quota"`, see gemini-usage.js) prints tab-separated rows
-//     with remaining percentages and UTC reset timestamps for Gemini and Claude/GPT model pools.
+//   - Gemini: Antigravity CLI (`agy usage --json`, see gemini-usage.js) returns structured quota
+//     buckets with remaining fractions and UTC reset timestamps.
 //   - Paseo: when the Paseo desktop app / CLI is available, `paseo usage ls --json` (see
 //     paseo-usage.js) returns normalized quota reports for Claude (preferring Fable's weekly
 //     window over the overall weekly window), Codex, and Antigravity Gemini in one call.
@@ -68,30 +68,29 @@ function parseRateLimits(r, at) {
   return out.weekly || out.fiveHour ? out : null;
 }
 
-// What `agy -p "/quota"` prints for Gemini Models, at `at`: { weekly, fiveHour, at }, each window
-// { percent, resetsAt, windowMs } or null. Lines are tab-separated:
-//   Gemini Models	Weekly Limit Remaining	68%	2026-09-28T04:00:00Z
-// Percentages are remaining unless the label explicitly says "used"; convert to used %.
+// Read Gemini's buckets by ID and convert the remaining fraction to used percent.
 function parseAgyQuota(stdout, at) {
   if (typeof stdout !== 'string' || !Number.isFinite(at)) return null;
+  let payload;
+  try {
+    payload = JSON.parse(stdout);
+  } catch {
+    return null;
+  }
+  const groups = payload?.command?.data?.groups;
+  if (payload?.status !== 'SUCCESS' || payload.command?.name !== 'usage' || !Array.isArray(groups)) return null;
   const out = { weekly: null, fiveHour: null, at };
-  for (const raw of stdout.split(/\r?\n/)) {
-    const parts = raw.split('\t').map((s) => s.trim());
-    if (parts.length < 3) continue;
-    const [group, label, pctText, resetText] = parts;
-    if (!group || !label || !pctText || !/gemini/i.test(group)) continue;
-    const match = /(-?\d+(?:\.\d+)?)\s*%/.exec(pctText);
-    if (!match) continue;
-    const rawPct = Number(match[1]);
-    if (!Number.isFinite(rawPct)) continue;
-    const clamped = Math.min(100, Math.max(0, rawPct));
-    const used = /used/i.test(label) && !/remaining/i.test(label)
-      ? clamped
-      : Math.round((100 - clamped) * 1e4) / 1e4;
-    const parsedReset = resetText ? Date.parse(resetText) : NaN;
-    const resetsAt = Number.isFinite(parsedReset) ? parsedReset : null;
-    if (/week/i.test(label)) out.weekly = { percent: used, resetsAt, windowMs: WEEK_MS };
-    else if (/five[ _-]?hour|5[ _-]?hour|5h/i.test(label)) out.fiveHour = { percent: used, resetsAt, windowMs: FIVE_HOURS_MS };
+  for (const group of groups) {
+    if (!Array.isArray(group?.buckets)) continue;
+    for (const bucket of group.buckets) {
+      if (!Number.isFinite(bucket?.remaining_fraction)) continue;
+      const remaining = Math.min(1, Math.max(0, bucket.remaining_fraction));
+      const percent = Math.round((1 - remaining) * 1e6) / 1e4;
+      const parsedReset = typeof bucket.reset_time === 'string' ? Date.parse(bucket.reset_time) : NaN;
+      const resetsAt = Number.isFinite(parsedReset) ? parsedReset : null;
+      if (bucket.id === 'gemini-weekly') out.weekly = { percent, resetsAt, windowMs: WEEK_MS };
+      else if (bucket.id === 'gemini-5h') out.fiveHour = { percent, resetsAt, windowMs: FIVE_HOURS_MS };
+    }
   }
   return out.weekly || out.fiveHour ? out : null;
 }
