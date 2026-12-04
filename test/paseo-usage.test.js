@@ -5,9 +5,10 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const net = require('node:net');
 const { EventEmitter } = require('node:events');
 const {
-  PaseoUsage, findPaseoLaunch, parsePaseoCache, serializePaseoCache,
+  PaseoUsage, findPaseoLaunch, parsePaseoCache, paseoDaemonListening, runPaseoUsage, serializePaseoCache,
 } = require('../src/paseo-usage');
 
 const T0 = Date.parse('2026-09-25T04:00:00.000Z');
@@ -70,6 +71,26 @@ test('findPaseoLaunch checks PASEO_BIN, bundled Windows Paseo.exe, standard loca
     }),
     null,
   );
+});
+
+test('polls do not start Paseo while its daemon port refuses connections', async () => {
+  const server = net.createServer().listen(0, '127.0.0.1');
+  await new Promise((r) => server.once('listening', r));
+  const address = { host: '127.0.0.1', port: server.address().port };
+  assert.equal(await paseoDaemonListening({ address }), true);
+  await new Promise((r) => server.close(r));
+  assert.equal(await paseoDaemonListening({ address }), false);
+  assert.equal(await paseoDaemonListening({ address: null }), true);
+
+  let started = false;
+  await assert.rejects(
+    runPaseoUsage({ kind: 'binary', command: process.execPath, args: [] }, {
+      daemonListening: async () => false,
+      onChild: () => { started = true; },
+    }),
+    /Paseo daemon is not running/,
+  );
+  assert.equal(started, false);
 });
 
 test('Paseo cache serialization round-trips valid readings and rejects bad payloads', () => {

@@ -11,11 +11,19 @@
 
 const fs = require('node:fs');
 const fsp = fs.promises;
+const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
 const { execFile } = require('node:child_process');
 const { EventEmitter } = require('node:events');
 const { parsePaseoUsage } = require('./usage');
+
+// Inside Electron, `fs` treats a path ending in `.asar` as an archive: checking that Paseo's
+// app.asar exists opens it, and Electron keeps it open for the life of the pet. That open file
+// stops Paseo's installer from replacing it ("Paseo cannot be closed"). Electron's `original-fs`
+// sees app.asar as an ordinary file and keeps nothing open.
+const plainFs = process.versions.electron ? require('original-fs') : fs;
+const DAEMON_PROBE_MS = 1_500;
 
 const WEEK_MS = 7 * 24 * 60 * 60_000;
 const POLL_MS = 5 * 60_000;
@@ -27,7 +35,7 @@ const DAEMON_OFFLINE_RE = /daemon.*not running|not running|econnrefused|enoent|c
 // How to run `paseo usage ls --json` on this machine: explicit override, Windows desktop bundle
 // (run directly via ELECTRON_RUN_AS_NODE=1 without cmd.exe), standard install paths, then PATH.
 function findPaseoLaunch({
-  env = process.env, home = os.homedir(), platform = process.platform, existsSync = fs.existsSync,
+  env = process.env, home = os.homedir(), platform = process.platform, existsSync = plainFs.existsSync,
 } = {}) {
   const safeExists = (p) => {
     try {
@@ -143,7 +151,39 @@ function serializePaseoCache(reading) {
   return { version: 1, at: reading.at, claude, codex, gemini };
 }
 
-function runPaseoUsage(launch, { timeoutMs = FETCH_TIMEOUT_MS, onChild = () => {} } = {}) {
+// The TCP address the local Paseo daemon is configured to listen on ("host:port" under
+// daemon.listen in ~/.paseo/config.json), or null when it cannot be read or is not host:port.
+function readPaseoListen({ home = os.homedir(), readFileSync = fs.readFileSync } = {}) {
+  try {
+    const listen = JSON.parse(readFileSync(path.join(home, '.paseo', 'config.json'), 'utf8'))?.daemon?.listen;
+    const match = typeof listen === 'string' ? /^\[?([^\]]+)\]?:(\d+)$/.exec(listen.trim()) : null;
+    return match ? { host: match[1], port: Number(match[2]) } : null;
+  } catch {
+    return null;
+  }
+}
+
+// False only when the configured daemon port refuses the connection. Paseo stops its daemon before
+// an update installs, so this keeps polls from starting Paseo.exe out of the folder the installer
+// is replacing. An unknown address or a slow answer counts as listening, as before this check.
+function paseoDaemonListening({ address = readPaseoListen(), timeoutMs = DAEMON_PROBE_MS } = {}) {
+  if (!address) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    const socket = net.connect(address);
+    const finish = (listening) => {
+      socket.destroy();
+      resolve(listening);
+    };
+    socket.setTimeout(timeoutMs, () => finish(true));
+    socket.once('connect', () => finish(true));
+    socket.once('error', () => finish(false));
+  });
+}
+
+async function runPaseoUsage(launch, {
+  timeoutMs = FETCH_TIMEOUT_MS, onChild = () => {}, daemonListening = paseoDaemonListening,
+} = {}) {
+  if (!(await daemonListening())) throw new Error('Paseo daemon is not running');
   return new Promise((resolve, reject) => {
     let command = launch.command;
     let args = [...(launch.args || []), 'usage', 'ls', '--json'];
@@ -323,6 +363,7 @@ module.exports = {
   PaseoUsage,
   findPaseoLaunch,
   parsePaseoCache,
+  paseoDaemonListening,
   runPaseoUsage,
   serializePaseoCache,
 };
